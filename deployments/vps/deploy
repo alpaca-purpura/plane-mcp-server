@@ -1,0 +1,83 @@
+#!/bin/bash
+set -euo pipefail
+umask 077
+
+readonly image_repository=ghcr.io/alpaca-purpura/plane-mcp-server
+readonly state_dir=/var/lib/plane-mcp-vps
+readonly state_file=$state_dir/releases
+
+exec 9>"$state_dir/deploy.lock"
+flock -w 120 9
+IFS= read -r operation
+
+current=
+previous=
+if [[ -s $state_file ]]; then
+  { IFS= read -r current; IFS= read -r previous; } < "$state_file"
+fi
+
+compose() {
+  PLANE_MCP_IMAGE="$1" docker compose --env-file /dev/null --project-name plane-mcp \
+    -f /opt/plane-mcp-vps/compose.yml "${@:2}"
+}
+
+start() {
+  compose "$1" up -d --no-build --pull never --wait --wait-timeout 60 &&
+    /opt/plane-mcp-vps/probe https://mcp.alpacapurpura.lat/http/api-key/mcp \
+      --resolve mcp.alpacapurpura.lat:443:127.0.0.1 --insecure
+}
+
+case "$operation" in
+  deploy)
+    IFS= read -r candidate
+    [[ $candidate =~ ^"$image_repository"@sha256:[0-9a-f]{64}$ ]] || {
+      echo 'Expected a digest from the Plane MCP registry repository.' >&2
+      exit 1
+    }
+    IFS= read -r token
+    [[ -n $token ]]
+    registry_config=$(mktemp -d /run/plane-mcp-registry.XXXXXXXX)
+    trap 'rm -rf -- "$registry_config"' EXIT
+    printf '%s\n' "$token" | timeout 30 docker --config "$registry_config" login ghcr.io \
+      --username alpacapurpura --password-stdin
+    unset token
+    timeout 240 docker --config "$registry_config" pull "$candidate"
+    rm -rf -- "$registry_config"
+    trap - EXIT
+    ;;
+  rollback)
+    candidate=$previous
+    if [[ -z $candidate ]] || ! docker image inspect "$candidate" >/dev/null; then
+      echo 'The previous release image is unavailable locally.' >&2
+      exit 1
+    fi
+    ;;
+  status)
+    printf 'Current  %s\nPrevious %s\n' "${current:-none}" "${previous:-none}"
+    if [[ -n $current ]]; then
+      compose "$current" ps
+    fi
+    exit 0
+    ;;
+  *)
+    echo 'Expected deploy, rollback or status.' >&2
+    exit 1
+    ;;
+esac
+
+if ! start "$candidate"; then
+  echo 'MCP failed its readiness checks.' >&2
+  if [[ -n $current ]]; then
+    start "$current" || echo 'The previous release failed its readiness checks.' >&2
+  else
+    compose "$candidate" rm --stop --force mcp
+  fi
+  exit 1
+fi
+
+if [[ $candidate != "$current" ]]; then
+  next_state=$(mktemp "$state_dir/releases.XXXXXXXX")
+  printf '%s\n%s\n' "$candidate" "$current" > "$next_state"
+  mv -f -- "$next_state" "$state_file"
+fi
+printf 'Serving %s\n' "$candidate"

@@ -22,7 +22,7 @@ RUN echo "apt-security-patch ${APT_SECURITY_PATCH}" \
 
 # Copy dependency files and application code
 COPY pyproject.toml ./
-COPY uv.lock* ./
+COPY uv.lock ./
 COPY plane_mcp/ ./plane_mcp/
 
 # Install the package and its dependencies with uv, then remove the packaging
@@ -37,7 +37,10 @@ COPY plane_mcp/ ./plane_mcp/
 # uv is bind-mounted for this step only, so it is not shipped in the image.
 # Keep its version in step with mise.toml.
 RUN --mount=from=ghcr.io/astral-sh/uv:0.13.5,source=/uv,target=/usr/local/bin/uv \
-    uv pip install --system --no-cache . \
+    uv export --quiet --locked --no-dev --no-emit-project --format requirements-txt -o /tmp/requirements.txt \
+    && uv pip install --system --no-cache --require-hashes -r /tmp/requirements.txt \
+    && uv pip install --system --no-cache --no-deps . \
+    && rm /tmp/requirements.txt \
     && uv pip uninstall --system pip setuptools wheel \
     && rm -f /usr/local/bin/pip \
     && uv pip check --system

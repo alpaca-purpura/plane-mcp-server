@@ -36,6 +36,9 @@ Add this to your MCP client's configuration:
 
 For a self-hosted Plane, add `"PLANE_BASE_URL": "https://plane.example.com"`.
 
+To deploy the MCP server alongside the Alpaca Purpura Plane instance, see the
+[VPS deployment guide](deployments/vps/README.md).
+
 ## Transports
 
 ### stdio — local

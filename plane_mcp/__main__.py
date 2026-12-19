@@ -114,6 +114,7 @@ class ServerMode(Enum):
     STDIO = "stdio"
     SSE = "sse"
     HTTP = "http"
+    HTTP_API_KEY = "http-api-key"
 
 
 @asynccontextmanager
@@ -142,34 +143,30 @@ def main() -> None:
         get_stdio_mcp().run()
         return
 
-    if server_mode == ServerMode.HTTP:
+    if server_mode in (ServerMode.HTTP, ServerMode.HTTP_API_KEY):
         prefix = os.getenv("MCP_PATH_PREFIX") or ""
-
-        oauth_mcp = get_oauth_mcp(prefix + "/http")
-        oauth_app = oauth_mcp.http_app(stateless_http=True)
         header_app = get_header_mcp().http_app(stateless_http=True)
+        header_mount = Mount(prefix + "/http/api-key", app=header_app)
 
-        sse_mcp = get_oauth_mcp(prefix)
-        sse_app = sse_mcp.http_app(transport="sse")
+        if server_mode == ServerMode.HTTP_API_KEY:
+            app = Starlette(routes=[header_mount], lifespan=lambda app: header_app.lifespan(header_app))
+        else:
+            oauth_mcp = get_oauth_mcp(prefix + "/http")
+            oauth_app = oauth_mcp.http_app(stateless_http=True)
+            sse_mcp = get_oauth_mcp(prefix)
+            sse_app = sse_mcp.http_app(transport="sse")
 
-        # mcp_path is appended to the auth provider's base_url to form the
-        # advertised resource URL. base_url already carries the prefix, so these
-        # stay at /mcp and /sse to avoid double-prefixing.
-        oauth_well_known = oauth_mcp.auth.get_well_known_routes(mcp_path="/mcp")
-        sse_well_known = sse_mcp.auth.get_well_known_routes(mcp_path="/sse")
-
-        app = Starlette(
-            routes=[
-                # Well-known routes for OAuth and Header HTTP
-                *oauth_well_known,
-                *sse_well_known,
-                # Mount both MCP servers
-                Mount(prefix + "/http/api-key", app=header_app),
-                Mount(prefix + "/http", app=oauth_app),
-                Mount(prefix or "/", app=sse_app),
-            ],
-            lifespan=lambda app: combined_lifespan(oauth_app, header_app, sse_app),
-        )
+            # The provider base URL already carries the prefix.
+            app = Starlette(
+                routes=[
+                    *oauth_mcp.auth.get_well_known_routes(mcp_path="/mcp"),
+                    *sse_mcp.auth.get_well_known_routes(mcp_path="/sse"),
+                    header_mount,
+                    Mount(prefix + "/http", app=oauth_app),
+                    Mount(prefix or "/", app=sse_app),
+                ],
+                lifespan=lambda app: combined_lifespan(oauth_app, header_app, sse_app),
+            )
 
         app.add_middleware(
             CORSMiddleware,
@@ -189,7 +186,7 @@ def main() -> None:
             uv_handler.addFilter(UserContextFilter())
             uv_logger.addHandler(uv_handler)
 
-        logger.info("Starting HTTP server at URLs: /mcp and /header/mcp")
+        logger.info("Starting %s server with API-key endpoint %s/http/api-key/mcp", server_mode.value, prefix)
         uvicorn.run(
             app,
             host="0.0.0.0",
