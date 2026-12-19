@@ -1,0 +1,52 @@
+name: plane-mcp
+
+services:
+  mcp:
+    image: ${PLANE_MCP_IMAGE:?Set PLANE_MCP_IMAGE to the release digest}
+    command: [http-api-key]
+    user: "10001:10001"
+    environment:
+      PLANE_BASE_URL: https://plane.alpacapurpura.lat
+      LOG_PAYLOADS: "false"
+      LOG_USER_INFO: "false"
+      PYTHONDONTWRITEBYTECODE: "1"
+      HOME: /tmp
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp:size=32m,nosuid,nodev,noexec,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    cpus: 1
+    mem_limit: 512m
+    pids_limit: 128
+    logging:
+      driver: json-file
+      options:
+        max-size: 10m
+        max-file: "3"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          test "$$(curl -sS --max-time 3 -o /dev/null -w '%{http_code}'
+          -X POST http://127.0.0.1:8211/http/api-key/mcp)" = 401
+      interval: 5s
+      timeout: 4s
+      retries: 6
+      start_period: 10s
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: web_gateway
+      traefik.http.routers.plane-mcp.rule: "Host(`mcp.alpacapurpura.lat`) && Path(`/http/api-key/mcp`)"
+      traefik.http.routers.plane-mcp.entrypoints: websecure
+      traefik.http.routers.plane-mcp.tls.certresolver: letsencrypt
+      traefik.http.services.plane-mcp.loadbalancer.server.port: "8211"
+      traefik.http.routers.plane-mcp.middlewares: plane-mcp-headers
+      traefik.http.middlewares.plane-mcp-headers.headers.customresponseheaders.Cache-Control: "no-store"
+    networks: [web_gateway]
+
+networks:
+  web_gateway:
+    external: true

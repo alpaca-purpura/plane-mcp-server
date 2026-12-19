@@ -1,0 +1,141 @@
+name: Plane MCP VPS
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: VPS operation
+        type: choice
+        options: [deploy, rollback, status]
+        default: deploy
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    if: github.event_name != 'workflow_dispatch' || inputs.operation == 'deploy'
+    name: Python tests
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.5
+          python-version: "3.11"
+      - run: uv sync --locked --extra dev
+      - run: uv run --locked --extra dev pytest -q
+
+  publish:
+    if: github.repository == 'alpaca-purpura/plane-mcp-server' && github.ref == 'refs/heads/main' &&
+        (github.event_name == 'push' || inputs.operation == 'deploy')
+    needs: test
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.publish.outputs.image }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build and smoke-test the production image
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+        run: |
+          set -euo pipefail
+          docker build --platform linux/amd64 --build-arg "APT_SECURITY_PATCH=$(date -u +%F)" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" -t "$IMAGE" .
+          container=$(docker run -d --user 10001:10001 --read-only --cap-drop ALL \
+            --tmpfs /tmp --env HOME=/tmp -p 127.0.0.1::8211 "$IMAGE" http-api-key)
+          trap 'docker rm -f "$container" >/dev/null' EXIT
+          if ! deployments/vps/probe "http://$(docker port "$container" 8211/tcp)/http/api-key/mcp"; then
+            docker logs "$container"
+            exit 1
+          fi
+      - name: Publish and record the digest
+        id: publish
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:${{ github.sha }}
+          GHCR_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$GHCR_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          trap 'docker logout ghcr.io' EXIT
+          docker push "$IMAGE"
+          digest=$(docker image inspect --format '{{index .RepoDigests 0}}' "$IMAGE")
+          [[ $digest =~ ^ghcr.io/alpaca-purpura/plane-mcp-server@sha256:[0-9a-f]{64}$ ]]
+          printf 'image=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
+  deploy:
+    if: >-
+      always() && !cancelled() && github.repository == 'alpaca-purpura/plane-mcp-server' &&
+      github.ref == 'refs/heads/main' &&
+      (needs.publish.result == 'success' ||
+      (github.event_name == 'workflow_dispatch' && (inputs.operation == 'rollback' || inputs.operation == 'status')))
+    needs: publish
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    concurrency:
+      group: plane-mcp-vps
+      cancel-in-progress: false
+    environment: plane-mcp-vps
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Deploy, roll back or check status
+        env:
+          OPERATION: ${{ inputs.operation || 'deploy' }}
+          IMAGE: ${{ needs.publish.outputs.image }}
+          GH_TOKEN: ${{ github.token }}
+          DEPLOY_HOST: ${{ vars.MCP_VPS_HOST }}
+          KNOWN_HOSTS: ${{ vars.MCP_KNOWN_HOSTS }}
+          DEPLOY_KEY: ${{ secrets.MCP_SSH_KEY }}
+        run: |
+          set -euo pipefail
+          if [[ $OPERATION == deploy ]]; then
+            head=$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)
+            if [[ $head != "$GITHUB_SHA" ]]; then
+              echo 'Deployment skipped because main has advanced.' >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+          fi
+          umask 077
+          key_dir=$(mktemp -d "$RUNNER_TEMP/plane-mcp.XXXXXXXX")
+          trap 'rm -rf "$key_dir"' EXIT
+          printf '%s\n' "${DEPLOY_KEY:?Missing MCP_SSH_KEY}" > "$key_dir/key"
+          printf '%s\n' "${KNOWN_HOSTS:?Missing MCP_KNOWN_HOSTS}" > "$key_dir/known_hosts"
+
+          {
+            printf '%s\n' "$OPERATION"
+            if [[ $OPERATION == deploy ]]; then
+              printf '%s\n%s\n' "$IMAGE" "$GH_TOKEN"
+            fi
+          } | ssh -T -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes \
+            -o "UserKnownHostsFile=$key_dir/known_hosts" -o ConnectTimeout=15 \
+            -o ServerAliveInterval=15 -o ServerAliveCountMax=3 \
+            -i "$key_dir/key" -p 22022 "plane-mcp-ci@${DEPLOY_HOST:?Missing MCP_VPS_HOST}"
+
+          if [[ $OPERATION == status ]]; then
+            exit 0
+          fi
+          if getent ahosts mcp.alpacapurpura.lat >/dev/null; then
+            deployments/vps/probe https://mcp.alpacapurpura.lat/http/api-key/mcp
+          else
+            echo 'The origin passed readiness. Public DNS for mcp.alpacapurpura.lat is pending.' \
+              >> "$GITHUB_STEP_SUMMARY"
+          fi

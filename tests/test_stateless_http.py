@@ -5,11 +5,14 @@ stateless_http=True, which prevents unbounded session accumulation
 in StreamableHTTPSessionManager._server_instances.
 """
 
+import sys
+
 import pytest
 from fastmcp import FastMCP
 from key_value.aio.stores.memory import MemoryStore
 from starlette.testclient import TestClient
 
+from plane_mcp import __main__ as cli
 from plane_mcp.auth import PlaneHeaderAuthProvider, PlaneOAuthProvider
 from plane_mcp.server import get_allowed_client_redirect_uris
 
@@ -93,3 +96,44 @@ class TestStatelessHttpHeader:
         response = client.post("/mcp", json={"jsonrpc": "2.0", "method": "initialize", "id": 1})
         # Without auth headers, expect 401/403, not 500
         assert response.status_code in (401, 403)
+
+
+def test_api_key_only_mode_serves_authenticated_mcp_without_oauth(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["plane-mcp-server", "http-api-key"])
+    monkeypatch.delenv("MCP_PATH_PREFIX", raising=False)
+    monkeypatch.delenv("PLANE_OAUTH_PROVIDER_CLIENT_ID", raising=False)
+    monkeypatch.delenv("PLANE_OAUTH_PROVIDER_CLIENT_SECRET", raising=False)
+
+    async def validate_api_key(self, token):
+        return token == "test-api-key"
+
+    def check_app(app, **kwargs):
+        path = "/http/api-key/mcp"
+        headers = {"Accept": "application/json, text/event-stream"}
+        initialize = {
+            "jsonrpc": "2.0",
+            "method": "initialize",
+            "id": 1,
+            "params": {
+                "protocolVersion": "2025-11-25",
+                "capabilities": {},
+                "clientInfo": {"name": "test", "version": "1"},
+            },
+        }
+        with TestClient(app) as client:
+            response = client.post(path, headers=headers, json=initialize)
+            assert response.status_code == 401
+            assert response.headers["www-authenticate"].startswith("Bearer")
+            response = client.post(
+                path,
+                headers={**headers, "Authorization": "Bearer test-api-key", "X-Workspace-Slug": "test"},
+                json=initialize,
+            )
+            assert response.status_code == 200
+            assert "serverInfo" in response.text
+            assert client.post("/http/mcp", headers=headers, json=initialize).status_code == 404
+            assert client.get("/sse").status_code == 404
+
+    monkeypatch.setattr(PlaneHeaderAuthProvider, "_validate_api_key", validate_api_key)
+    monkeypatch.setattr(cli.uvicorn, "run", check_app)
+    cli.main()

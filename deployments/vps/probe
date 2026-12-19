@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+url=${1:?Provide the full MCP endpoint URL}
+shift
+headers=$(mktemp)
+trap 'rm -f "$headers"' EXIT
+for attempt in {1..15}; do
+  status=$(curl --silent --show-error --max-time 5 -D "$headers" -o /dev/null \
+    -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+    -H 'Accept: application/json, text/event-stream' \
+    --data '{"jsonrpc":"2.0","method":"initialize","id":1}' "$@" "$url") || status=unreachable
+  if [[ $status == 401 ]] && grep -qi '^www-authenticate: bearer' "$headers"; then
+    printf 'MCP authentication is active at %s\n' "$url"
+    exit 0
+  fi
+  if ((attempt < 15)); then
+    sleep 2
+  fi
+done
+printf 'Expected an MCP Bearer challenge at %s, received %s\n' "$url" "$status" >&2
+exit 1

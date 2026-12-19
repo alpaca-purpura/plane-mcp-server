@@ -28,6 +28,8 @@ htmlcov/
 # Git
 .git/
 .gitignore
+.env
+.env.*
 
 # Documentation
 *.md
