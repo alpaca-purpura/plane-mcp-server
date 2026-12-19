@@ -1,6 +1,6 @@
 # Plane MCP on the VPS
 
-The client endpoint is `https://mcp.alpacapurpura.lat/http/api-key/mcp`. Use
+The client endpoint is `https://mcp-plane.alpacapurpura.lat/http/api-key/mcp`. Use
 Streamable HTTP with a Plane personal access token in the
 `Authorization: Bearer <token>` header and the workspace in
 `X-Workspace-Slug: <workspace-slug>`. Store the token in the client's secret
@@ -59,7 +59,7 @@ with write and read permissions in separate jobs.
 
 ## Cloudflare and verification
 
-Create a proxied `A` record named `mcp` pointing to `161.132.41.191`.
+Create a proxied `A` record named `mcp-plane` pointing to `161.132.41.191`.
 Traefik uses the existing Let's Encrypt resolver for the new hostname. Use
 Full (strict) origin TLS and keep caching bypassed for the MCP endpoint.
 Avoid an interactive Cloudflare challenge on the MCP path so clients can
@@ -68,7 +68,7 @@ complete the protocol exchange.
 Once DNS and TLS are ready, run the probe from outside the VPS.
 
 ```bash
-deployments/vps/probe https://mcp.alpacapurpura.lat/http/api-key/mcp
+deployments/vps/probe https://mcp-plane.alpacapurpura.lat/http/api-key/mcp
 ```
 
 An unauthenticated request should receive an MCP Bearer challenge. From a
