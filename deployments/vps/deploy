@@ -23,8 +23,8 @@ compose() {
 
 start() {
   compose "$1" up -d --no-build --pull never --wait --wait-timeout 60 &&
-    /opt/plane-mcp-vps/probe https://mcp.alpacapurpura.lat/http/api-key/mcp \
-      --resolve mcp.alpacapurpura.lat:443:127.0.0.1 --insecure
+    /opt/plane-mcp-vps/probe https://mcp-plane.alpacapurpura.lat/http/api-key/mcp \
+      --resolve mcp-plane.alpacapurpura.lat:443:127.0.0.1 --insecure
 }
 
 case "$operation" in

@@ -133,9 +133,9 @@ jobs:
           if [[ $OPERATION == status ]]; then
             exit 0
           fi
-          if getent ahosts mcp.alpacapurpura.lat >/dev/null; then
-            deployments/vps/probe https://mcp.alpacapurpura.lat/http/api-key/mcp
+          if getent ahosts mcp-plane.alpacapurpura.lat >/dev/null; then
+            deployments/vps/probe https://mcp-plane.alpacapurpura.lat/http/api-key/mcp
           else
-            echo 'The origin passed readiness. Public DNS for mcp.alpacapurpura.lat is pending.' \
+            echo 'The origin passed readiness. Public DNS for mcp-plane.alpacapurpura.lat is pending.' \
               >> "$GITHUB_STEP_SUMMARY"
           fi

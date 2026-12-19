@@ -39,7 +39,7 @@ services:
     labels:
       traefik.enable: "true"
       traefik.docker.network: web_gateway
-      traefik.http.routers.plane-mcp.rule: "Host(`mcp.alpacapurpura.lat`) && Path(`/http/api-key/mcp`)"
+      traefik.http.routers.plane-mcp.rule: "Host(`mcp-plane.alpacapurpura.lat`) && Path(`/http/api-key/mcp`)"
       traefik.http.routers.plane-mcp.entrypoints: websecure
       traefik.http.routers.plane-mcp.tls.certresolver: letsencrypt
       traefik.http.services.plane-mcp.loadbalancer.server.port: "8211"
